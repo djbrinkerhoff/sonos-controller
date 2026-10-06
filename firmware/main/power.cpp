@@ -6,7 +6,9 @@
 #include "esp_io_expander.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "freertos/semphr.h"
@@ -41,8 +43,19 @@ struct InaLock {
     InaLock() { if(ina_lock) xSemaphoreTake(ina_lock,portMAX_DELAY); }
     ~InaLock() { if(ina_lock) xSemaphoreGive(ina_lock); }
 };
-BatteryModel model;
+BatteryModel model;  // under ina_lock: battery_read() and standby (from /power too) both feed it
 std::atomic<bool> external_power{false};
+// The counted charge survives a software restart (an OTA, a panic) in RTC
+// memory; a cold boot starts over from voltage.
+constexpr uint32_t CHARGE_MAGIC=0x43484731;  // "CHG1"
+struct SavedCharge { uint32_t magic; float percent; };
+RTC_NOINIT_ATTR SavedCharge saved_charge;
+void save_charge() {
+    if(model.charge()<0) { saved_charge.magic=0; return; }
+    saved_charge.percent=static_cast<float>(model.charge());
+    saved_charge.magic=CHARGE_MAGIC;
+}
+int64_t now_ms() { return esp_timer_get_time()/1000; }
 
 esp_err_t ina_write(uint8_t reg, uint16_t value) {
     auto dev=ina226.load();
@@ -61,6 +74,12 @@ esp_err_t ina_read(uint8_t reg, uint16_t* value) {
 }
 void power_init() {
     if(!ina_lock) ina_lock=xSemaphoreCreateMutex();
+    const auto reset=esp_reset_reason();
+    if(saved_charge.magic==CHARGE_MAGIC && std::isfinite(saved_charge.percent) &&
+       reset!=ESP_RST_POWERON && reset!=ESP_RST_BROWNOUT) {
+        model.restore(saved_charge.percent);
+        ESP_LOGI(TAG,"Battery charge restored: %.1f%%",saved_charge.percent);
+    }
     if(esp_io_expander_handle_t io=bsp_io_expander1_init()) {
         expander=io;
         // Restore the charger pins the expander reset made inputs: charge
@@ -106,17 +125,19 @@ Battery battery_read() {
             // the charge current as the negated shunt current.
             ma+=-static_cast<int16_t>(shunt_raw)/2;
         }
+        battery.valid=true;
+        battery.pack_mv=mv/3; battery.current_ma=ma/3;
+        battery.present=model.update({battery.pack_mv,battery.current_ma},now_ms());
+        save_charge();
+        battery.percent=battery.present?model.percent():0;
+        battery.voltage_percent=model.voltage_percent();
     }
-    battery.valid=true;
-    battery.pack_mv=mv/3; battery.current_ma=ma/3;
-    battery.present=model.update({battery.pack_mv,battery.current_ma});
     // CHG_STAT reads high on battery alone as well (measured: high while the
     // pack discharged 136 mA), so the current's direction decides. On battery
     // the device always draws 38 mA or more, so about 0 mA means USB power.
     const auto source=BatteryModel::source_for({battery.pack_mv,battery.current_ma});
     battery.charging=source==PowerSource::Charging;
     battery.external=!battery.present || source==PowerSource::External;
-    battery.percent=battery.present?model.percent():0;
     external_power=battery.charging || battery.external;
     return battery;
 }
@@ -179,8 +200,10 @@ const char* run_standby(bmi270_handle_t* imu) {
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     if(touch_wake) { esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO); gpio_wakeup_disable(BSP_LCD_TOUCH_INT); }
     ina_write(REG_CONFIG,INA226_CONFIG);
-    ESP_LOGI(TAG,"standby: %lld s, woken by %s, mean %d mA",(esp_timer_get_time()-start)/1000000,reason,
-             samples?static_cast<int>(total/samples):0);
+    const int mean=samples?static_cast<int>(total/samples):0;
+    model.count(-mean,now_ms());  // no battery reads ran meanwhile; on USB the pack reads about 0
+    save_charge();
+    ESP_LOGI(TAG,"standby: %lld s, woken by %s, mean %d mA",(esp_timer_get_time()-start)/1000000,reason,mean);
     return reason;
 }
 std::atomic<bool> motion_running{false};

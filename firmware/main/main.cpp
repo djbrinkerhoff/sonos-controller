@@ -345,8 +345,8 @@ void worker(void*) {
                     ui_battery(battery);
                     if(!battery_logged_at || battery.charging!=last_logged.charging || battery.external!=last_logged.external ||
                        xTaskGetTickCount()-battery_logged_at>pdMS_TO_TICKS(300000)) {
-                        ESP_LOGI(TAG,"Battery: %s %d mV %d%% %d mA%s",battery.present?"present":"absent",battery.pack_mv,battery.percent,
-                                 battery.current_ma,battery.charging?" charging":battery.external?" on USB power":"");
+                        ESP_LOGI(TAG,"Battery: %s %d mV %d%% (voltage %d%%) %d mA%s",battery.present?"present":"absent",battery.pack_mv,
+                                 battery.percent,battery.voltage_percent,battery.current_ma,battery.charging?" charging":battery.external?" on USB power":"");
                         last_logged=battery; battery_logged_at=xTaskGetTickCount();
                     }
                 }

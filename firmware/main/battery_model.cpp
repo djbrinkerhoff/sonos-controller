@@ -10,10 +10,13 @@ struct Point { int cell_mv, percent; };
 constexpr Point CURVE[] = {
     {3300, 0},  {3500, 3},  {3600, 7},  {3650, 12}, {3690, 18}, {3720, 25},
     {3750, 32}, {3780, 40}, {3810, 48}, {3850, 56}, {3900, 65}, {3950, 73},
-    {4000, 80}, {4050, 87}, {4100, 94}, {4150, 100},
+    {4000, 80}, {4050, 87}, {4095, 100},
 };
-constexpr double SMOOTHING = 0.3;  // weight of each new reading (taken every 10 s)
-constexpr int JUMP = 5;            // a reading this far against the trend is believed at once
+constexpr int SEED_READINGS = 6;  // readings (10 s apart) averaged into a start from voltage
+constexpr int BAND = 10;          // count and voltage may disagree this far before voltage pulls
+constexpr double PULL = 0.02;     // share of the excess corrected per reading: about 8 minutes
+constexpr int SWAP = 25;          // this far apart for SWAP_READINGS readings: a different pack
+constexpr int SWAP_READINGS = 3;
 }
 
 int BatteryModel::percent_for_cell_mv(int cell_mv) {
@@ -35,26 +38,54 @@ PowerSource BatteryModel::source_for(const BatteryReading& r) {
     return PowerSource::External;
 }
 
-bool BatteryModel::update(const BatteryReading& r) {
-    if (r.pack_mv < MIN_PACK_MV) { smoothed_ = -1; shown_ = -1; return false; }
-    source_ = source_for(r);
-    const int estimate = percent_for_cell_mv(resting_cell_mv(r));
-    smoothed_ = smoothed_ < 0 ? estimate : smoothed_ + SMOOTHING * (estimate - smoothed_);
-    const int target = static_cast<int>(std::lround(smoothed_));
-    if (shown_ < 0 || std::abs(estimate - shown_) >= JUMP * 4) {
-        // First reading, or a pack swap / bad earlier reading: start over.
-        smoothed_ = estimate;
-        shown_ = estimate;
-    } else if (source_ == PowerSource::Battery) {
-        if (target < shown_ || target > shown_ + JUMP) shown_ = target;  // never creeps up on battery
-    } else if (source_ == PowerSource::Charging) {
-        if (target > shown_ || target < shown_ - JUMP) shown_ = target;  // never creeps down while charging
-    } else {
-        shown_ = target;
+void BatteryModel::count(int mean_current_ma, int64_t now_ms) {
+    if (charge_ >= 0 && last_ms_ >= 0 && now_ms > last_ms_) {
+        const double mah = mean_current_ma * (now_ms - last_ms_) / 3600000.0;
+        charge_ = std::clamp(charge_ + mah * 100 / CAPACITY_MAH, 0.0, 100.0);
     }
+    last_ms_ = now_ms;
+}
+
+void BatteryModel::restore(double percent) {
+    charge_ = std::clamp(percent, 0.0, 100.0);
+    seeds_ = SEED_READINGS;
+    far_ = 0;
+}
+
+bool BatteryModel::update(const BatteryReading& r, int64_t now_ms) {
+    if (r.pack_mv < MIN_PACK_MV) { *this = BatteryModel(); return false; }
+    source_ = source_for(r);
+    voltage_ = percent_for_cell_mv(resting_cell_mv(r));
+    count(r.current_ma, now_ms);  // the snapshot stands for the whole span since the last reading
+    bool restart = shown_ < 0;
+    if (source_ == PowerSource::External && resting_cell_mv(r) >= FULL_CELL_MV) {
+        // The charger stopped at a full voltage: the anchor everything counts from.
+        charge_ = 100;
+        seeds_ = SEED_READINGS;
+        far_ = 0;
+    } else if (charge_ < 0 || seeds_ < SEED_READINGS) {
+        // No anchor: average the first readings' voltage (counting meanwhile).
+        charge_ = charge_ < 0 ? voltage_ : charge_ + (voltage_ - charge_) / (seeds_ + 1);
+        ++seeds_;
+        restart = true;
+    } else {
+        const double gap = voltage_ - charge_;
+        far_ = std::abs(gap) > SWAP ? far_ + 1 : 0;
+        if (far_ >= SWAP_READINGS) {
+            charge_ = voltage_;  // a different pack
+            far_ = 0;
+            restart = true;
+        } else if (std::abs(gap) > BAND) {
+            charge_ += PULL * (gap - std::copysign(BAND, gap));
+        }
+    }
+    const int target = static_cast<int>(std::lround(charge_));
+    if (restart) shown_ = target;
+    else if (source_ == PowerSource::Battery) shown_ = std::min(shown_, target);  // never creeps up on battery
+    else if (source_ == PowerSource::Charging) shown_ = std::max(shown_, target);  // never creeps down while charging
+    else shown_ = target;
     // Still taking current means not yet full; the charger stopping is what 100% means.
     if (source_ == PowerSource::Charging) shown_ = std::min(shown_, 99);
-    if (source_ == PowerSource::External && resting_cell_mv(r) >= 4100) shown_ = 100;
     shown_ = std::clamp(shown_, 0, 100);
     return true;
 }

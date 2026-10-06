@@ -10,7 +10,8 @@ struct Battery {
     bool valid = false;     // false: the monitor could not be read; keep the last reading
     bool present = false;
     int pack_mv = 0;
-    int percent = 0;        // load-corrected and smoothed (battery_model.hpp)
+    int percent = 0;        // counted from the last full charge (battery_model.hpp)
+    int voltage_percent = 0;  // the voltage alone, for calibrating the model from logs
     int current_ma = 0;     // positive while charging (M5Unified convention)
     bool charging = false;  // current flowing into the pack
     bool external = false;  // on USB power with the charger idle: full, or no pack
