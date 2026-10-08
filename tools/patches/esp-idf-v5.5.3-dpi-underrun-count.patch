@@ -1,0 +1,23 @@
+diff --git a/components/esp_lcd/dsi/esp_lcd_panel_dpi.c b/components/esp_lcd/dsi/esp_lcd_panel_dpi.c
+index 74c95b4a..76e5088f 100644
+--- a/components/esp_lcd/dsi/esp_lcd_panel_dpi.c
++++ b/components/esp_lcd/dsi/esp_lcd_panel_dpi.c
+@@ -94,6 +94,10 @@ bool mipi_dsi_dma_trans_done_cb(dw_gdma_channel_handle_t chan, const dw_gdma_tra
+     return yield_needed;
+ }
+ 
++// Underruns seen by the bridge ISR, for applications that cannot read the
++// console (the error below goes only to the ROM UART).
++volatile uint32_t esp_lcd_dpi_underruns;
++
+ void mipi_dsi_bridge_isr_handler(void *args)
+ {
+     esp_lcd_dpi_panel_t* dpi_panel = (esp_lcd_dpi_panel_t *)args;
+@@ -107,6 +111,7 @@ void mipi_dsi_bridge_isr_handler(void *args)
+         // it's too late to recover the display, so we just print an error message
+         // as a hint to the user that he should optimize the memory bandwidth (with AXI-ICM)
+         ESP_DRAM_LOGE(TAG, "can't fetch data from external memory fast enough, underrun happens");
++        esp_lcd_dpi_underruns++;
+     }
+     if (intr_status & MIPI_DSI_BRG_LL_EVENT_VSYNC) {
+         if (dpi_panel->on_refresh_done) {

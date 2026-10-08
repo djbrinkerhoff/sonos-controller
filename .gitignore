@@ -5,6 +5,7 @@ firmware/build/
 firmware/build-rev3/
 firmware/build-scan/
 firmware/build-ssdp/
+firmware/build-crash/
 firmware/sdkconfig.rev3.local*
 firmware/sdkconfig.scan.local*
 firmware/sdkconfig.ssdp.local*

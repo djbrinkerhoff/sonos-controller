@@ -3,6 +3,7 @@
 #include "esp_cache.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_log.h"
+#include "hal/axi_icm_ll.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include <atomic>
@@ -102,8 +103,29 @@ void wait_for_band(lv_display_t* display) {
     }
     lv_display_flush_ready(display);
 }
+// Every AXI master reading PSRAM has priority 0 by default, so the display
+// stream (DW-GDMA) competes evenly with the CPU cache and the PPA. During a
+// full redraw it then falls behind (an underrun: the panel flashes blue).
+// Raising its read priority is what the IDF driver's underrun message
+// suggests. Both DW-GDMA ports are set: only the display stream uses DW-GDMA.
+uint8_t stream_priority=15;
+void apply_stream_priority() {
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(0,0,stream_priority);
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(1,0,stream_priority);
+}
+// Counted by the DPI driver's bridge interrupt (tools/patches adds it to
+// ESP-IDF), which reports underruns only on the UART. Weak, so an unpatched
+// IDF still links and the count reads 0.
+extern "C" __attribute__((weak)) volatile uint32_t esp_lcd_dpi_underruns;
+uint32_t underruns() { return &esp_lcd_dpi_underruns?esp_lcd_dpi_underruns:0; }
+uint32_t underruns_logged=0;
 void flush(lv_display_t* display,const lv_area_t* area,uint8_t* pixels) {
     if(!framebuffer) return;  // suspended: nothing to show, nothing to wait for
+    if(const uint32_t seen=underruns(); seen!=underruns_logged) {
+        ESP_LOGE(TAG,"display stream underrun x%u (%u since boot), rotating on %s",static_cast<unsigned>(seen-underruns_logged),
+                 static_cast<unsigned>(seen),software_rotation?"CPU":"PPA");
+        underruns_logged=seen;
+    }
     const int w=lv_area_get_width(area), h=lv_area_get_height(area);
     band_area=*area; band_pixels=reinterpret_cast<const uint16_t*>(pixels);
     band_started.fetch_add(1);
@@ -142,12 +164,17 @@ bool fast_flush_resume(esp_lcd_panel_handle_t panel) {
     void* fb=nullptr;
     if(!installed || esp_lcd_dpi_panel_get_frame_buffer(panel,1,&fb)!=ESP_OK || !fb) return false;
     context->panel=panel;  // keep the port's copy valid for anything that uses it
+    apply_stream_priority();
     framebuffer=static_cast<uint16_t*>(fb);
     return true;
 }
 
 const uint16_t* fast_flush_framebuffer() { return framebuffer; }
 uint32_t fast_flush_lost_completions() { return lost_completions; }
+uint32_t fast_flush_underruns() { return underruns(); }
+void fast_flush_set_stream_priority(uint8_t priority) { stream_priority=priority&0xF; apply_stream_priority(); }
+uint8_t fast_flush_stream_priority() { return stream_priority; }
+bool fast_flush_on_cpu() { return software_rotation; }
 void fast_flush_force_cpu() { use_cpu_from_now_on("Forced by /ppa"); }
 bool fast_flush_install(lv_display_t* display) {
     if(lv_display_get_rotation(display)!=LV_DISPLAY_ROTATION_90) return false;
@@ -172,6 +199,7 @@ bool fast_flush_install(lv_display_t* display) {
         return false;
     }
     framebuffer=static_cast<uint16_t*>(fb);
+    apply_stream_priority();
     installed=true;
     lv_display_set_flush_cb(display,flush);
     lv_display_set_flush_wait_cb(display,wait_for_band);

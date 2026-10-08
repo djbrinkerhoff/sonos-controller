@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "riscv/rvruntime-frames.h"
+#include <cstdio>
 #include <cstring>
 
 // A panic report goes to the USB serial console only, and the log ring
@@ -54,20 +55,35 @@ extern "C" void __wrap_esp_panic_handler(panic_info_t* info) {
     __real_esp_panic_handler(info);
 }
 
-void crash_report() {
-    if(record.magic!=MAGIC || record.reported) return;
-    record.reported=1;
-    ESP_LOGE(TAG,"Previous run panicked after %lu s in task '%s': %s",static_cast<unsigned long>(record.uptime_s),record.task,record.reason);
-    ESP_LOGE(TAG,"mepc 0x%08lx  ra 0x%08lx  sp 0x%08lx  mcause 0x%lx  mtval 0x%08lx",
+namespace {
+// The report as lines: what happened, the registers, then code addresses found
+// on the stack (the likely callers, innermost first).
+std::string describe() {
+    std::string out; char line[200];
+    snprintf(line,sizeof line,"Previous run panicked after %lu s in task '%s': %s\n",static_cast<unsigned long>(record.uptime_s),record.task,record.reason);
+    out+=line;
+    snprintf(line,sizeof line,"mepc 0x%08lx  ra 0x%08lx  sp 0x%08lx  mcause 0x%lx  mtval 0x%08lx\n",
              static_cast<unsigned long>(record.mepc),static_cast<unsigned long>(record.ra),static_cast<unsigned long>(record.sp),
              static_cast<unsigned long>(record.mcause),static_cast<unsigned long>(record.mtval));
-    // Code addresses found on the stack: the likely callers, innermost first.
-    char line[200]; int used=0, found=0;
+    out+=line;
+    int used=0, found=0;
+    used+=snprintf(line,sizeof line,"stack code addresses:");
     for(int i=0;i<STACK_WORDS && found<16;++i) {
         if(!esp_ptr_executable(reinterpret_cast<void*>(record.stack[i]))) continue;
         used+=snprintf(line+used,sizeof line-used," 0x%08lx",static_cast<unsigned long>(record.stack[i]));
         ++found;
         if(used>static_cast<int>(sizeof line)-12) break;
     }
-    if(found) ESP_LOGE(TAG,"stack code addresses:%s",line);
+    if(found) { out+=line; out+="\n"; }
+    return out;
 }
+}
+
+void crash_report() {
+    if(record.magic!=MAGIC || record.reported) return;
+    record.reported=1;
+    const std::string report=describe();
+    for(size_t start=0,end;(end=report.find('\n',start))!=std::string::npos;start=end+1)
+        ESP_LOGE(TAG,"%.*s",static_cast<int>(end-start),report.c_str()+start);
+}
+std::string crash_last() { return record.magic==MAGIC?describe():"no panic recorded since power-on\n"; }
