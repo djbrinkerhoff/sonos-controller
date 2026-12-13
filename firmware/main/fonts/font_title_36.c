@@ -1,7 +1,6 @@
 /*******************************************************************************
  * Size: 36 px
  * Bpp: 4
- * Opts: --bpp 4 --size 36 --font /var/folders/k9/2rsgtyws7ms3d1h9p5y3dx4m0000gn/T//tab5-fonts/inter/extras/ttf/Inter-SemiBold.ttf -r 0x20-0x7E,0xA0-0x17F,0x2010-0x2027,0x2032-0x2033,0x20AC,0x2122 --format lvgl --no-compress --force-fast-kern-format --lv-include lvgl.h -o /Users/dj/Projects/sonos-controller/firmware/main/fonts/font_title_36.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
@@ -12466,4 +12465,3 @@ lv_font_t font_title_36 = {
 
 
 #endif /*#if FONT_TITLE_36*/
-

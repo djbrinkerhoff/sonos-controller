@@ -1,6 +1,6 @@
 # Dedicated Sonos controller on M5Stack Tab5
 
-Status: standalone favorites-first architecture selected September 26, 2026, and validated on the purchased hardware. The firmware runs on the Tab5, joins Wi-Fi, discovers a household speaker, and plays an Apple Music favorite with working transport and volume. The central risk in this plan — that Sonos may not play Apple Music content from a preserved favorite URI — is retired. SSDP auto-discovery is still unreliable, so a stored manual IP is currently required, and the Radio favorite, grouping, saved areas, queue, and external-change reflection remain untested. See HANDOFF.md for current state and README.md for build and recovery instructions. Full-library/helper sections below are retained as future alternatives, not the selected implementation.
+The standalone favorites-first design was selected in September 2026. The original C++ firmware demonstrated Apple Music playback and volume control on a Tab5. The Rust application retains this architecture and needs its own hardware validation. See [HANDOFF.md](HANDOFF.md) for test history and [README.md](README.md) for the current feature list and build instructions. The full-library and helper sections below describe future alternatives.
 
 ## Product and assumptions
 
@@ -82,7 +82,7 @@ Treat existing Sonos rooms and bonded stereo/home-theater setups as the control 
 
 ## Firmware and optional companion software
 
-Firmware: C/C++ with ESP-IDF, the M5Stack Tab5 board support package, and LVGL. Start from the vendor's working board configuration and pin compatible IDF/BSP/LVGL/C6 firmware versions. M5Stack's factory build guide currently recommends IDF 5.4.2; verify support for the purchased display revision before locking versions. Use the vendor-supported C6 connectivity path. [Tab5 documentation](https://docs.m5stack.com/en/core/Tab5), [factory build guide](https://docs.m5stack.com/en/esp_idf/m5tab5/userdemo).
+The Rust application uses ESP-IDF, the M5Stack Tab5 board support package, LVGL and ESP-Hosted for C6 connectivity. The [board notes](docs/tab5-board.md) track compatible versions and panel revisions. See the [Tab5 documentation](https://docs.m5stack.com/en/core/Tab5) and [factory build guide](https://docs.m5stack.com/en/esp_idf/m5tab5/userdemo).
 
 Firmware responsibilities: display/touch, Wi-Fi provisioning, helper discovery/pairing, UI state, reconnect, bounded artwork cache, battery status, dim/sleep/wake, and signed OTA with rollback. Use paginated lists and appropriately sized images; never load the entire library or full-resolution artwork into RAM. Keep network operations off the UI loop. Validate flash partitions and update size against the 16 MB flash budget. Leave unused audio/camera features inactive.
 

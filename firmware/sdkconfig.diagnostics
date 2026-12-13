@@ -1,0 +1,4 @@
+CONFIG_TAB5_DIAGNOSTICS=y
+# Use the IDF canaries for development. Full heap poisoning slows the
+# display pipeline and changes device timing significantly.
+CONFIG_HEAP_POISONING_LIGHT=y

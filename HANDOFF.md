@@ -1,6 +1,12 @@
 # Handoff: standalone Tab5 Sonos controller
 
-Updated September 26, 2026 (second pass, same day). The device is now flashed, booting, on Wi-Fi, and talking to the real household speakers. The board bring-up blockers are resolved; the unproven product milestone is now audible playback.
+## Rust port, December 2026
+
+See [README.md](README.md) for current build, test and installation instructions and [the board notes](docs/tab5-board.md) for the display and power paths. The application is now in [firmware/main/src](firmware/main/src). The sections below this update describe the previous C++ firmware. Their filenames, measurements and hardware results are historical.
+
+The Rust application builds for both P4 revision families. The host LVGL test exercises the controller with simulated touch and synthetic speaker data. The Rust image has yet to run on the physical Tab5. The old measurements below are useful baselines for that run.
+
+On hardware, check the display after a cold boot, real tap and pickup wake, Wi-Fi reconnects, signed update and rollback, charging, playback, group changes and external updates. Run a long playback session and repeat rapid view changes with both rotation paths. Two panics in the earlier firmware occurred in an SDIO read after 97 minutes and in the LVGL task while switching views with CPU rotation. Their cause remains unconfirmed. Development diagnostics can report the last panic and check internal heap integrity. See the README before enabling them.
 
 ## Lessons learned (all sessions)
 

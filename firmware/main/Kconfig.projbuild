@@ -64,6 +64,14 @@ endmenu
 
 menu "Tab5 bring-up diagnostics"
 
+config TAB5_DIAGNOSTICS
+    bool "Enable development HTTP diagnostics on port 3400"
+    default n
+    help
+        Enables unauthenticated logs, screenshots, simulated touches and
+        power controls. Only enable on a trusted development network.
+        Sonos notifications and signed OTA work without these routes.
+
 config TAB5_I2C_SCAN
     bool "Run an I2C bus scan instead of starting the UI"
     default n

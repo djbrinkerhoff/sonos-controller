@@ -13,5 +13,6 @@ if [[ -z "${IDF_PYTHON_ENV_PATH:-}" ]]; then
 fi
 export PATH="$IDF_PYTHON_ENV_PATH/bin:$PATH"
 source "$project_root/.tools/esp-idf/export.sh" >/dev/null
+source "$project_root/tools/rust-env.sh"
 cd "$project_root/firmware"
 exec idf.py "$@"

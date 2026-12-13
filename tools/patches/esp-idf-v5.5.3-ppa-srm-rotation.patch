@@ -4,7 +4,7 @@ index c35a736b..3e573faf 100644
 +++ b/components/esp_driver_ppa/src/ppa_srm.c
 @@ -157,21 +157,42 @@ bool ppa_srm_transaction_on_picked(uint32_t num_chans, const dma2d_trans_channel
      ppa_ll_srm_enable_mirror_y(platform->hal.dev, srm_trans_desc->mirror_y);
- 
+
      // Hardware bug workaround (DIG-734)
 -    uint32_t w_out = srm_trans_desc->in.block_w * srm_trans_desc->scale_x_int + srm_trans_desc->in.block_w * srm_trans_desc->scale_x_frag / PPA_LL_SRM_SCALING_FRAG_MAX;
 +    // Leftover block data size less than DMA FIFO depth could cause DMA to miss the counting of such batch,

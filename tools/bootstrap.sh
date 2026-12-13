@@ -26,4 +26,5 @@ for candidate in "$IDF_TOOLS_PATH"/python_env/idf5.5_py*_env; do
     "$candidate/bin/python" -m pip install 'cmake<4' ninja
   fi
 done
+bash tools/bootstrap-rust.sh
 echo "Ready: bash tools/idf.sh build"
