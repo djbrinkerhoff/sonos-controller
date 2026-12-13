@@ -1,6 +1,12 @@
 # Handoff: standalone Tab5 Sonos controller
 
-Updated September 26, 2026 (second pass, same day). The device is now flashed, booting, on Wi-Fi, and talking to the real household speakers. The board bring-up blockers are resolved; the unproven product milestone is now audible playback.
+## Rust port, December 2026
+
+See [README.md](README.md) for current build, test and installation instructions and [the board notes](docs/tab5-board.md) for the display and power paths. The application is now in [firmware/main/src](firmware/main/src). The sections below this update describe the previous C++ firmware. Their filenames, measurements and hardware results are historical.
+
+The Rust application builds for both P4 revision families. The host LVGL test exercises the controller with simulated touch and synthetic speaker data. The Rust image has yet to run on the physical Tab5. The old measurements below are useful baselines for that run.
+
+On hardware, check the display after a cold boot, real tap and pickup wake, Wi-Fi reconnects, signed update and rollback, charging, playback, group changes and external updates. Run a long playback session and repeat rapid view changes with both rotation paths. Two panics in the earlier firmware occurred in an SDIO read after 97 minutes and in the LVGL task while switching views with CPU rotation. Their cause remains unconfirmed. Development diagnostics can report the last panic and check internal heap integrity. See the README before enabling them.
 
 ## Lessons learned (all sessions)
 
@@ -15,7 +21,7 @@ The details are in the session sections below. These are the rules they add up t
 - **Measure before changing and after.** The battery work only found where the current went (the Wi-Fi radio at full power, the display stream, the CPU clock) by switching one thing at a time with the INA226 (`/power`). Several obvious suspects measured as nothing (IMU polling, LVGL, stopping the radio instead of modem sleep).
 - **Battery current needs the USB cable unplugged.** On USB the system runs from USB and the pack current reads 0 (or the charge current).
 - **Control the variables.** Mid-measurement, the screen timer dimmed the backlight and made a whole run worthless; an earlier UI ablation was invalid because zsh does not word-split `set -- $var` (use `bash script.sh`). Pin every state you are not testing.
-- **Timestamps can lie.** The log tick does not advance in manual light sleep, and uptime that is shorter than expected means the device restarted. Read `Reset reason` at boot: 3 is a software restart (OTA), 6 is the task watchdog.
+- **Timestamps can lie.** The log tick does not advance in manual light sleep, and uptime that is shorter than expected means the device restarted. Read `Reset reason` at boot: 3 is a software restart (OTA), 6 is the task watchdog, 7 another watchdog. The power-button reboot reports 7 and does not power-cycle the sensors, which stay on the battery rail.
 
 **Keeping the device recoverable**
 - **Never run a risky experiment on the device when nobody is there to reset it.** A diagnostic DSI read hung the HTTP server, so no OTA could get through, and the device sat dark and unreachable for hours while the user was away.
@@ -23,12 +29,31 @@ The details are in the session sections below. These are the rules they add up t
 - **The build script's exit status is not enough.** `build | grep` succeeds on an error line, so a failed build silently redeployed the previous image. Check for "Project build complete" before deploying.
 - **Recovery over USB:** opening the serial port resets the chip. If it then sits at "waiting for download" (`boot:0x204`), `esptool --after watchdog_reset read_mac` starts the app. Opening the port with DTR and RTS preset low avoids the download-mode strap.
 
+- **Check `Motion detection started` in the boot log after every flash.** The BMI270 driver waits `pdMS_TO_TICKS(10)` after its soft reset, which at `CONFIG_FREERTOS_HZ=100` is one tick, 0-10 ms depending on phase. Boot is deterministic, so an unrelated change (new fonts, in October 2026) made every boot of one image read the chip too early ("Failed to read the power config") and silently disable motion wake. `motion_task` now starts on a tick boundary and retries; an image without motion also skips deep display sleep and standby.
+
 **Platform facts (Tab5, ESP32-P4, LVGL 9.4)**
 - The ST7121 is a TDDI: display and touch share one chip. Touch scans only while the video stream runs. After panel sleep (SLPIN) a short SLPOUT/DISPON does not bring the image back; only a full reset and init (1.1 s) does. So the screen is switched off with DISPOFF, never slept.
 - The DPI driver holds `ESP_PM_CPU_FREQ_MAX` while it exists. Deleting it (display asleep) is what lets frequency scaling drop the CPU to 40 MHz; recreating it restarts the stream at the top of a frame.
 - PSRAM bandwidth is the scarce resource: the display stream reads 110 MB/s, scrolled covers about 1 MB a frame. Aligned rows (LVGL's `lv_memcpy` goes byte-at-a-time when misaligned), 128-byte cache lines and fewer widgets were the wins. Several plausible hardware-offload ideas (PPA draw unit, PSRAM draw buffer, two draw units) measured slower.
 - `CHG_STAT` reads high on battery too. The BSP's Wi-Fi power-on resets the charger pins (fixed in `power_init()`). The C6 costs 16 mA even with its radio stopped, but powering it off needs a restart to recover esp_hosted.
 - Multicast SSDP is unreliable on this mesh; mDNS (link-local) is not.
+
+## October 2026: performance research pass
+
+Community and Espressif sources were checked against this firmware; the measured results, from a fresh boot each time (Favorites scroll average, view render, tap to finished view):
+
+| Change | Scroll | Playing / Rooms / Queue render | Tap to view | Kept |
+|---|---|---|---|---|
+| Baseline | 20.5-22.7 ms | 34.0 / 26.1 / 18.1 ms | 89-103 ms | |
+| IDF PPA fix (below) | 20.6 | 34.3 / 26.1 / 18.1 | 89-105 | yes |
+| `LIBC_OPTIMIZED_MISALIGNED_ACCESS` + `LV_USE_CLIB_STRING` | 19.5 | 32.9 / 25.3 / 17.5 | 88-103 | yes |
+| `FREERTOS_HZ` 1000 | 19.3 | 34.5 / 27.7 / 17.7 | 80-95 | yes |
+| TCP window 23040 + mailbox 16 + `SPIRAM_TRY_ALLOCATE_WIFI_LWIP` | | | | **no**: no covers loaded, internal DMA heap fell to 4 KB free (1 KB block) |
+
+- **PPA stall root cause:** IDF's DIG-734 workaround in `ppa_srm.c` sized the leftover block from the *unrotated* width/height, so 90-degree rotations into the scanned-out framebuffer could stop completing (esp-idf #19096/#19023; every hang had `block_offset_x % 4 == 2`). Fixed upstream in 469aa16 (master, not yet in a 5.5 release). `tools/patches/esp-idf-v5.5.3-ppa-srm-rotation.patch` backports it and `bootstrap.sh` applies it. The `fast_flush` CPU fallback stays as a safety net.
+- `LV_USE_CLIB_STRING` was rejected in session 8 because the ROM C library is 6x slower on misaligned copies; the libc option fixes that, and the combination now beats LVGL's own copy.
+- The 1000 Hz tick runs without tickless idle; its screen-off power cost is still to be measured on battery.
+- Still open from the research: code from PSRAM (`SPIRAM_XIP_FROM_PSRAM`) or QIO flash, a lower DPI clock to free PSRAM bandwidth (needs eyes for flicker), panel sleep with 120 ms after SLPOUT, a smaller TCP window raise without moving lwIP, newer esp_hosted (C6 power-off without restart; needs C6 firmware), LVGL 9.6.
 
 ## Session 9: battery life
 
@@ -177,7 +202,7 @@ Built partly by four parallel Devin SWE-2 workers in Superset workspaces (queue 
 - **Artwork.** Apple Music art from `/getaa` is **PNG** (about 277 KB), decoded with LVGL's lodepng to 400x400 in about 1.4 s. JPEG uses the P4 hardware decoder but has **not been seen on hardware yet**, so its red/blue order is unverified.
 - **Screen sleep.** Dims to 15% after 60 s idle and turns the backlight off after 180 s (Kconfig `TAB5_*_SECONDS`). Both were verified on hardware. The waking touch is swallowed by a shield so it cannot press a hidden control. State polling pauses while off. A wake refetches topology and state.
 - **IMU (BMI270).** Gyro over 12 dps or accel change over 120 mg counts as activity. At rest it measures 0.2 dps / 3 mg. **Wake-by-pickup is untested** because nobody moved the device.
-- **Battery charging was off.** The BSP's Wi-Fi power-on resets I/O expander 0x44, turning CHG_EN into an input. `power_init()` restores it; the pack then charged at about 700 mA. The INA226 at 0x41 feeds a header battery indicator (percent is per-cell linear 3.30-4.15 V and reads high while charging).
+- **Battery charging was off.** The BSP's Wi-Fi power-on resets I/O expander 0x44, turning CHG_EN into an input. `power_init()` restores it; the pack then charged at about 700 mA. The INA226 at 0x41 feeds a header battery indicator. Since October 2026 `battery_model.cpp` counts charge: the INA226 current integrated over time (standby adds its own measured mean) moves the percent from 100% when the charger stops, against a 2000 mAh pack. Voltage alone read 91% right after unplugging a full pack (surface charge sagging under load), so voltage now only seeds a cold boot and pulls the count back when the two disagree by more than 10 points. The voltage estimate corrects for load (0.19 ohm, measured) and maps through a Li-ion resting-voltage curve (100% = 4.15 V/cell). The count survives software restarts in RTC memory, the log line shows both (`85% (voltage 79%)`), and 99% holds until charging stops; about 0 mA means USB power, since the device never draws less than 38 mA on battery. The old straight line read 100% at about 89% while charging and 47% at about 24%. On USB power the deep display tier and standby are skipped so taps keep working. Tested natively in `tests/battery_test.cpp`; the curve between the ends is generic, and a logged full discharge would calibrate it.
 - **Signed OTA with rollback.** Partitions: nvs unchanged at 0x9000, otadata 0x10000, ota_0 0x20000, ota_1 0x510000 (4.9 MB each). The factory `human_face_det`/`storage` partitions are declared at their original offsets and untouched. Images are RSA-3072 signed without hardware secure boot, so **no eFuses were burned**. Verified: an upload lands in the other slot, boots `pending-verify`, and marks itself valid after its first successful load from the speakers. Settings survived the partition change.
 - **LVGL heap** moved from a 64 KB built-in pool to the system heap (large blocks in PSRAM).
 
@@ -291,7 +316,7 @@ Restoring the vendor defaults fixed it completely. This would have been misdiagn
 - SSDP auto-discovery: **intermittent** — found a speaker on one boot, none on the next. Manual-IP path works reliably.
 - SOAP against a real speaker (`ListAvailableServices`, topology, favorites): **passed** with zero errors over a 110 s run at the raised timeout.
 - Audible playback: **passed.** User confirmed audio plays, pauses, and responds to volume up/down on a real Apple Music favorite. This retires the central architectural risk in `PLAN.md` — Sonos does play Apple Music content from a preserved favorite URI, so the favorites-first scope is viable.
-- Room/group volume, grouping/ungrouping, saved areas, queue viewing, and external changes from the official app: **still not performed.** The Sonos Radio favorite passed in session 3.
+- Grouping on hardware (October 2026, Rooms multi-select): join, member leave, coordinator leave via `DelegateGroupCoordinationTo` (the music moved to the remaining room), rejoin, and rapid repeated toggles all **passed** on paused/idle rooms. Room/group volume, queue viewing, and external changes from the official app: **still not performed.** The Sonos Radio favorite passed in session 3.
 
 ## Open items
 

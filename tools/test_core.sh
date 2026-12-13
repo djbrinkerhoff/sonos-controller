@@ -1,16 +1,11 @@
-#!/usr/bin/env sh
-set -eu
-
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/sonos-core-test.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-
-compiler=${CXX:-c++}
-"$compiler" -std=c++17 -Wall -Wextra -Werror \
-    -I"$root/firmware/components/sonos/include" \
-    -I"$root/firmware/components/sonos/vendor" \
-    "$root/firmware/components/sonos/sonos.cpp" \
-    "$root/firmware/components/sonos/vendor/tinyxml2.cpp" \
-    "$root/tests/core_test.cpp" \
-    -o "$tmp/core_test"
-"$tmp/core_test"
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/tools/rust-env.sh"
+if ! command -v cmake >/dev/null; then
+  for candidate in "$root"/.tools/espressif/python_env/idf5.5_py*_env/bin; do
+    if [[ -x "$candidate/cmake" ]]; then export PATH="$candidate:$PATH"; break; fi
+  done
+fi
+cd "$root/firmware/main"
+cargo test --locked "$@"

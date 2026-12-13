@@ -1,0 +1,25 @@
+[package]
+name = "sonos-controller"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+device = ["dep:bindgen"]
+ui-test = ["dep:bindgen"]
+
+[dependencies]
+roxmltree = { version = "0.21", default-features = false }
+
+[build-dependencies]
+bindgen = { version = "0.72", optional = true, default-features = false, features = ["runtime"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+debug = 1
+panic = "abort"

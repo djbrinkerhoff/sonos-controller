@@ -1,91 +1,110 @@
 # Sonos controller for M5Stack Tab5
 
-A standalone, favorites-first Sonos remote. The Tab5 talks directly to speakers on the home LAN. No permanent server, Apple developer key, audio relay, or separate provider login is needed. Link Apple Music and save favorites using the official Sonos app.
+A standalone touchscreen remote for Apple Music and Sonos Radio favorites. The Tab5 talks to speakers on the home network. Use the Sonos app to link the services and save favorites.
 
-## Current build
+The application is written in Rust. ESP-IDF 5.5.3 still builds the bootloader, the Tab5 board support package, LVGL, the C6 Wi-Fi transport and the signed firmware image. The thin [C bridge](firmware/main/bridge.c) exposes SDK macros, inline hardware calls, interrupt handling and variadic logging to Rust.
 
-This is a **hardware bring-up prototype**, not yet a finished appliance. The ESP32-P4 firmware compiles with pinned ESP-IDF 5.5.3, Tab5 BSP 1.3.1, LVGL 9.4.0 and LVGL port 2.6.2. Hardware flashing, touchscreen QA, Wi-Fi coprocessor compatibility and audible playback still need validation on the Tab5.
+## Validation status
 
-Running on the Tab5: Apple Music and Sonos Radio favorites, queue view, artwork, room/group volume, instant updates from the speakers, screen dim/sleep with touch and motion wake, battery indicator with charging fixed, and signed over-the-air updates with rollback. See [HANDOFF.md](HANDOFF.md) for what is verified and what still needs testing.
+The Rust application builds for both supported P4 revisions. Host tests exercise playback requests, grouping, battery accounting, artwork and the real LVGL screens with simulated touch input. The Rust build still needs testing on a physical Tab5. Measurements and listening tests in [HANDOFF.md](HANDOFF.md) describe the earlier firmware.
 
-Implemented:
+## Using the controller
 
-- Favorites screen restricted to Apple Music and Sonos Radio using service IDs supplied by the household; unknown/conflicting providers are excluded.
-- Room selection, now-playing text, play/pause/stop, capability-gated previous/next, room mute, room and group volume.
-- Group/ungroup rooms and up to eight saved areas. Group the desired rooms, name the current group, and save it; apply a saved area to restore its membership.
-- Speaker discovery by SSDP and mDNS together, remembered room IPs as a fallback, and an optional manual speaker IP.
-- On-device Wi-Fi setup, persistent settings and areas.
-- Network work on a separate FreeRTOS task, bounded XML responses and paginated favorites, periodic state refresh, fresh coordinator lookup before group playback actions.
-- Favorite playback replaces the queue (like the official app's "Replace Queue") and starts it. Radio favorites use their supplied stream URI/metadata. A failed operation is not automatically replayed.
-- Read-only Python compatibility probe and host tests for the shared C++ Sonos protocol code.
+- **Settings** opens on first boot. Enter a 2.4 GHz Wi-Fi network and optionally a speaker IP. The controller uses remembered speakers, SSDP and mDNS to find the household. Change a saved network with Edit and the four-digit passcode. Set `CONFIG_TAB5_SETTINGS_PASSCODE` in menuconfig. The default is `1234`.
+- **Playing** shows artwork, track progress, play or pause, supported skips, mute and volume. With several rooms selected, the main slider controls the group. TV and line-in sources have fallback labels.
+- **Favorites** shows playable Apple Music and Sonos Radio entries based on the household's service IDs. Starting an album or playlist replaces the current queue. Radio starts as a stream. After a timeout, check the speaker state before trying again.
+- **Queue** shows up to 50 tracks around the current item. Tap a row to play it. Queue editing and full-library browsing are outside this version.
+- **Rooms** highlights the current group. Tap another room to join it, or tap a highlighted room to remove it. One stays selected. Each selected room has a slider. Use **Save group** to name the current group, then tap the name to recall it. Up to eight names are stored. Reusing a name replaces that group.
 
-Still to implement/validate before daily-use release: queue editing, removing or gating the debug HTTP endpoints, and a multi-day soak test. Wi-Fi credentials stay in ordinary NVS by choice. Wi-Fi credentials currently live in ordinary device NVS; no secrets belong in source control. The initial factory partition layout has no OTA slots.
+In menuconfig under **Tab5 screen**, `CONFIG_TAB5_DEFAULT_ROOM` selects a startup room by name. A nonzero `CONFIG_TAB5_START_VOLUME` sets the volume when starting a favorite there while idle. Active or transitioning playback retains its level.
 
-## Household compatibility check
-
-The development probe found five visible Sonos room devices and read 20 favorites without changing playback, volume, or groups. Sixteen Apple Music favorites and one Sonos Radio favorite were classified as supported source types; three browse/promotional entries were excluded. This verifies discovery and metadata access, not that each item starts playback.
-
-```sh
-python3 tools/sonos_probe.py --report artifacts/sonos-probe.json
-# If discovery is blocked:
-python3 tools/sonos_probe.py --speaker 192.168.1.100 --report artifacts/sonos-probe.json
-python3 -m unittest discover -s tests -p 'test_*.py'
-bash tools/test_core.sh
-```
-
-Reports contain private household details and resource metadata. They are excluded from Git by `artifacts/`. The probe requires only Python's standard library and never sends playback or volume commands. See [probe documentation](docs/probe.md).
+The screen dims and turns off after inactivity. A tap or motion wakes it. In deeper battery sleep, lift the controller to wake it. Deep sleep of the display requires a working motion sensor and battery power. Standby also requires idle playback. Wi-Fi reconnects on wake.
 
 ## Build
 
+Use Bash on macOS or Linux with Git, Python 3, a host C compiler, libclang, curl and the ESP-IDF build prerequisites. On macOS the scripts look for libclang in the selected Xcode toolchain. Set `LIBCLANG_PATH` to the directory containing the library if needed. Run commands from the repository root.
+
 ```sh
 bash tools/bootstrap.sh
+```
+
+Bootstrap installs ESP-IDF and rustup under `.tools/`, applies the two P4 display patches in `tools/patches/` and installs the nightly pinned in [rust-toolchain.toml](firmware/main/rust-toolchain.toml). IDF Component Manager fetches the versions in [dependencies.lock](firmware/dependencies.lock). The first build needs network access. On sandboxed macOS, Component Manager also needs process inspection.
+
+For a device already receiving signed updates, restore its existing key to `firmware/keys/ota_signing_key.pem`. For a new installation, generate one once and back it up privately.
+
+```sh
+bash tools/ota_key.sh
 bash tools/idf.sh build
 ```
 
-The toolchain stays in `.tools/`. The firmware binary is `firmware/build/sonos_controller.bin`; use the generated flash arguments, including its matching bootloader and partition table. ESP-IDF component versions are locked in `firmware/dependencies.lock`. The build may need network access on first run; on sandboxed macOS, Component Manager also needs process-inspection permission.
+The output is `firmware/build/sonos_controller.bin`. CMake runs Cargo with the locked dependencies, builds Rust's standard library for `riscv32imafc-esp-espidf` and generates bindings using that build's SDK headers and configuration. The project can be built without a connected Tab5.
 
-**Detect the P4 chip revision before flashing.** IDF 5.5.3 builds for P4 revisions 0.x/1.x and 3.x are mutually incompatible. The default configuration targets 1.x (minimum v1.0, needed for 80 MHz flash); it will not boot on 0.x or 3.x chips. It is not a universal binary. The display driver revision (ST7121/ST7123/ILI9881C) does not identify the P4 chip revision.
-
-For a verified P4 3.x device, create a separate build/configuration:
+**Identify the ESP32-P4 chip revision before flashing.** The default targets pre-3.0 silicon with a minimum revision of 1.0. It cannot run on 0.x or 3.x. The panel revision is independent. Use this separate build for a verified P4 3.x device.
 
 ```sh
-bash tools/idf.sh -B build-rev3 -D SDKCONFIG=sdkconfig.rev3.local -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.rev3' build
+bash tools/idf.sh -B build-rev3 -D SDKCONFIG=sdkconfig.rev3.local \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.rev3' build
 ```
 
-The BSP auto-detects the supported display variants. Wi-Fi uses the internal C6 over SDIO with the Tab5-specific GPIO assignments in `sdkconfig.defaults`. The C6 factory firmware remains separate and must be compatible with the selected Hosted host library.
+## Tests
 
-## First hardware run
-
-1. Connect the Tab5 USB-C device port with a data cable. Identify its serial port and P4 revision with the project environment's `python -m esptool --chip esp32p4 --port PORT chip_id`.
-2. Back up its current flash before the first write: `python -m esptool --chip esp32p4 --port PORT read_flash 0 0x1000000 artifacts/tab5-original.bin`. Run from the project root with the `.tools/espressif/python_env/.../bin` environment active. Keep that private backup.
-3. Select the matching chip-revision build, then use `bash tools/idf.sh -p PORT flash` for the default build (it writes the bootloader, partition table, OTA data and the app at 0x20000). After that, prefer `bash tools/ota.sh <tab5-ip>` (add the same `-B`/`-D` arguments for revision 3). Follow M5Stack's download-mode instructions if needed. Do not erase flash or replace the C6 firmware as a routine step.
-4. Open Settings, enter the 2.4 GHz Wi-Fi name/password, optionally enter one Sonos speaker's IP, and connect. Select a room before tapping a favorite. The selected room's current group is the playback destination.
-5. Verify one Apple Music favorite, one Radio favorite, transport controls, room/group volume, external Sonos-app changes, saved areas, reconnect behavior, and correct touch alignment. Use a low existing speaker volume for the first playback test.
-
-Build success alone does not verify board initialization or playback.
-
-Diagnostics over Wi-Fi (opening the USB serial port resets the device): `http://<tab5-ip>:3400/log`, `/tasks`, `/screenshot` and `/ui?view=0..4` (switch view). These are unauthenticated and meant for development.
-
-## Over-the-air updates
-
-The firmware now uses an OTA partition layout (`ota_0`/`ota_1` plus `otadata`) with signed app images and automatic rollback. Signing is software-only (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`, RSA-3072); hardware secure boot and flash encryption stay off and no eFuses are burned.
+The protocol, artwork, battery and screen policy tests can run without ESP-IDF. The Python probe tests use the standard library.
 
 ```sh
-bash tools/ota_key.sh          # generates firmware/keys/ota_signing_key.pem once; never overwrites
-bash tools/ota.sh <tab5-ip>    # builds, then POSTs the signed image to http://<tab5-ip>:3400/ota
+bash tools/bootstrap-rust.sh
+bash tools/test_core.sh
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The device must be flashed over USB **once** with a build that contains the new partition table and the rollback-aware bootloader; before that first flash `tools/ota.sh` has no endpoint to talk to. `esp_ota_end` verifies the signature on the device, so an unsigned or wrongly signed upload is rejected, and an image that fails to call `ota_mark_healthy()` on its first boot is rolled back automatically.
+After configuring the firmware once to download managed components, run the optional LVGL test with CMake and libclang available. The test uses the same widgets, fonts and CPU rotation as the device. It drives a portrait framebuffer with simulated touch input, synthetic speakers and a 1,000-item catalog. It sends no network requests.
 
-**Back up `firmware/keys/ota_signing_key.pem` somewhere safe.** It is gitignored; losing it means no new image can be signed and updates go back to USB.
+```sh
+bash tools/test_core.sh --features ui-test
+```
 
-## Layout
+Set `TAB5_RENDER_DIR` to an existing directory to keep the test frames as 1280 × 720 RGB565 files. Keep generated images in `artifacts/`.
 
-- `firmware/components/sonos/`: transport-independent C++ Sonos client and TinyXML2 parser.
-- `firmware/main/`: `ui.cpp` (LVGL UI and design tokens), `main.cpp` (worker, settings, startup), networking, events, OTA, power, artwork and screen modules. UI fonts in `fonts/` are Inter (SIL OFL) generated by `tools/gen_fonts.sh`.
-- `tools/`: read-only probe and local build/test scripts.
-- `tests/`: synthetic protocol fixtures and regression tests; no private household data.
-- `docs/tab5-board.md`: source-verified board details and references.
-- `PLAN.md`: architectural choices and longer-term delivery plan.
+The [read-only compatibility probe](docs/probe.md) can check a household separately. Its reports contain private room and resource metadata.
 
-TinyXML2 10.0.0 is vendored with its upstream license in `firmware/components/sonos/vendor/LICENSE.txt`. ESP-IDF managed components retain their upstream licenses.
+```sh
+python3 tools/sonos_probe.py --report artifacts/sonos-probe.json
+```
+
+## Installation and updates
+
+1. Connect the Tab5 USB-C device port with a data cable. Use the ESP-IDF Python environment to run `python -m esptool --chip esp32p4 --port PORT chip_id`.
+2. Before the first write, keep a private backup with `python -m esptool --chip esp32p4 --port PORT read_flash 0 0x1000000 artifacts/tab5-original.bin`. Create the `artifacts` directory first.
+3. Use the matching build's bootloader, partition table, OTA data and application for the initial USB installation. The default command is `bash tools/idf.sh -p PORT flash`. For revision 3, reuse the revision 3 build arguments above with `-p PORT flash` in place of `build`. Preserve existing NVS and factory data. The C6 has separate firmware.
+4. After setup, verify touch alignment and low-volume playback. Check both source types, group changes, external updates, reconnects, charging, real tap and motion wake, and a signed update with rollback before relying on the port.
+
+The two app slots are each `0x4F0000` bytes. Updates use software RSA signing with hardware secure boot and flash encryption left off. Credentials remain in ordinary NVS. Protect the signing key and use the controller only on a trusted network.
+
+For an installed **default revision** build, `bash tools/ota.sh <tab5-ip>` builds and uploads an update. For a **revision 3** device, build the matching image first and upload that exact file.
+
+```sh
+curl --fail --data-binary @firmware/build-rev3/sonos_controller.bin http://TAB5_IP:3400/ota
+```
+
+ESP-IDF verifies the signature before selecting the new boot slot. The controller confirms a pending image after it starts the update server and reads the room topology and favorites successfully. A reset before confirmation triggers rollback. Losing the matching signing key requires a new USB installation.
+
+## Development diagnostics
+
+Normal builds serve Sonos notifications and signed OTA on port 3400. The development endpoints are unauthenticated and disabled by default. Enable them only on a trusted test network with `CONFIG_TAB5_DIAGNOSTICS`. For a separate development build on the default P4 revision, use the following command.
+
+```sh
+bash tools/idf.sh -B build-diagnostics -D SDKCONFIG=sdkconfig.diagnostics.local \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.diagnostics' build
+```
+
+This configuration also enables lightweight IDF heap checks. Use `/log`, `/tasks`, `/perf`, `/perf?heap=1`, `/crash`, `/touch`, `/screenshot` and `/panel` to inspect the controller. The development build allows remote input, view changes and power controls. The crash report is read-only. Optional LVGL profiling requires the built-in profiler.
+
+The existing `sdkconfig.scan` and `sdkconfig.ssdp` overlays are for board bring-up. The scan build skips the UI. The discovery build forgets saved speaker addresses at boot and keeps Wi-Fi credentials. Give each overlay its own build directory and SDK configuration.
+
+## Code map
+
+- [Sonos client](firmware/main/src/sonos) handles SOAP, XML, groups, favorites and queue operations. [Discovery](firmware/main/src/discovery.rs) parses SSDP and mDNS replies.
+- [Battery](firmware/main/src/battery.rs), [artwork](firmware/main/src/art.rs), [screen policy](firmware/main/src/screen.rs) and [shared state](firmware/main/src/model.rs) run without the device SDK.
+- [Device layer](firmware/main/src/device) owns FreeRTOS tasks, display and touch, networking, storage, OTA and vendor calls. [UI](firmware/main/src/device/ui) applies messages on the LVGL task.
+- [Board notes](docs/tab5-board.md) cover the P4, display, C6 and pinned dependencies. [PLAN.md](PLAN.md) records the original product choices.
+
+UI fonts are generated from Inter and the LVGL Font Awesome subset by `tools/gen_fonts.sh`. Managed components and Rust dependencies retain their upstream licenses.
